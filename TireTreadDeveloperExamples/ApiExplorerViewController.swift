@@ -31,6 +31,10 @@ class ApiExplorerViewController: UIViewController {
     private var initCircle: StatusCircle!
     private var shoulderWearSwitch: UISwitch!
 
+    // The appearances offered in the scan configuration. Classic is deprecated
+    // and no longer offered; add new appearances here.
+    private static let appearances = ["Neon"]
+
     // Config controls
     private var appearanceControl: UISegmentedControl!
     private var scanSpeedControl: UISegmentedControl!
@@ -205,7 +209,7 @@ class ApiExplorerViewController: UIViewController {
         // uiConfig
         var uiConfig: [String: Any] = [:]
         uiConfig["measurementSystem"] = measurementSystemControl.selectedSegmentIndex == 0 ? "Metric" : "Imperial"
-        uiConfig["appearance"] = ["Classic", "Neon"][appearanceControl.selectedSegmentIndex]
+        uiConfig["appearance"] = Self.appearances[appearanceControl.selectedSegmentIndex]
         uiConfig["scanSpeed"] = scanSpeedControl.selectedSegmentIndex == 0 ? "Fast" : "Slow"
         uiConfig["tireWidthInputConfig"] = [:]
 
@@ -334,11 +338,37 @@ class ApiExplorerViewController: UIViewController {
         let config = TswScannerConfig()
         config.correlationId = correlationIdSwitch.isOn ? correlationId : nil
 
+        // onEvent reports what happens during the scan, on the main thread.
+        // ScannerClosed means the scanner is off the screen and the camera is
+        // released: the point to start your next step, even one that opens the
+        // camera. The reading still arrives separately in the result closure,
+        // before or after ScannerClosed.
+        var readingArrived = false
         AnylineTireSidewallScanner().scan(
             from: self,
             clientId: env?["TSW_CLOUD_API_CLIENT_ID"] ?? "",
-            config: config
+            config: config,
+            onEvent: { [weak self] event in
+                guard let self else { return }
+                switch event {
+                case is TswScanEvent.CameraStarted:
+                    // A scan that fails right after the camera starts can deliver
+                    // its result first; don't overwrite it
+                    if !readingArrived {
+                        self.sidewallStatusLabel.text = "Camera started"
+                    }
+                case is TswScanEvent.ScannerClosed:
+                    // The reading may already be here; only show the wait if it isn't
+                    if !readingArrived {
+                        self.sidewallStatusLabel.text = "Scanner closed, waiting for the reading…"
+                    }
+                default:
+                    // Newer SDK versions can add events
+                    break
+                }
+            }
         ) { [weak self] result in
+            readingArrived = true
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.setButtonLoading(self.sidewallScanButton, spinner: self.sidewallScanSpinner, loading: false)
@@ -647,7 +677,7 @@ class ApiExplorerViewController: UIViewController {
 
         // === 2 · SCAN — Tire Tread ==========================================
 
-        appearanceControl = makeSegmentedControl(items: ["Classic", "Neon"], selected: 1)
+        appearanceControl = makeSegmentedControl(items: Self.appearances, selected: 0)
         scanSpeedControl = makeSegmentedControl(items: ["Fast", "Slow"], selected: 0)
         measurementSystemControl = makeSegmentedControl(items: ["Metric", "Imperial"], selected: 0)
         heatmapStyleControl = makeSegmentedControl(items: ["Colored", "Grayscale"], selected: 0)
